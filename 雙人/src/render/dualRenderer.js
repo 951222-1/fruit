@@ -7,7 +7,34 @@ export class DualRenderer {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.assets = {};
+    this.stageWidth = 1280;
+    this.stageHeight = 720;
+    // 預設高背景透明度：不透明度 0.22（即 78% 透明），讓雙人玩家清楚看見鏡頭畫面
+    this.bgOpacity = 0.22;
     this.assetsReady = this.loadAssets();
+  }
+
+  setBackgroundOpacity(opacity) {
+    this.bgOpacity = Math.max(0, Math.min(1, opacity));
+  }
+
+  drawCoverImage(ctx, source, sourceWidth, sourceHeight, width, height) {
+    if (!sourceWidth || !sourceHeight) return;
+    const sourceAspect = sourceWidth / sourceHeight;
+    const targetAspect = width / height;
+    let sx = 0;
+    let sy = 0;
+    let sw = sourceWidth;
+    let sh = sourceHeight;
+
+    if (sourceAspect > targetAspect) {
+      sw = sourceHeight * targetAspect;
+      sx = (sourceWidth - sw) / 2;
+    } else {
+      sh = sourceWidth / targetAspect;
+      sy = (sourceHeight - sh) / 2;
+    }
+    ctx.drawImage(source, sx, sy, sw, sh, 0, 0, width, height);
   }
 
   async loadAssets() {
@@ -47,12 +74,13 @@ export class DualRenderer {
 
   resize(stage) {
     const dpr = window.devicePixelRatio || 1;
-    const w = stage.clientWidth;
-    const h = stage.clientHeight;
-    this.canvas.width = w * dpr;
-    this.canvas.height = h * dpr;
-    this.ctx.resetTransform?.();
-    this.ctx.scale(dpr, dpr);
+    const w = Math.max(320, stage.clientWidth);
+    const h = Math.max(240, stage.clientHeight);
+    this.stageWidth = w;
+    this.stageHeight = h;
+    this.canvas.width = Math.round(w * dpr);
+    this.canvas.height = Math.round(h * dpr);
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
 
   clear(width, height) {
@@ -60,13 +88,14 @@ export class DualRenderer {
   }
 
   render(game, timestamp) {
-    const ctx = this.ctx;
-    const w = game.stageWidth;
-    const h = game.stageHeight;
+    const w = game.stageWidth || this.stageWidth;
+    const h = game.stageHeight || this.stageHeight;
+    this.stageWidth = w;
+    this.stageHeight = h;
 
     this.clear(w, h);
 
-    // 1. 果園背景與中間分界區域
+    // 1. 半透明果園背景與邊框（高透明度，保留清晰雙人實況畫面）
     this.drawBackground(w, h);
 
     // 2. 邪惡壞鳥 Boss
@@ -75,9 +104,10 @@ export class DualRenderer {
     // 3. 頂部 Boss 巨型血條
     this.drawBossHpBar(game.boss, w, timestamp, game.comboBannerUntil);
 
-    // 4. 雙人彈弓與瞄準線
-    this.drawPlayerSlingshot(game.p1, timestamp);
-    this.drawPlayerSlingshot(game.p2, timestamp);
+    // 4. 雙人彈弓與瞄準線（確保整支彈弓完整顯示）
+    const fruits = game.currentFruitList || [];
+    this.drawPlayerSlingshot(game.p1, w, h, fruits, timestamp);
+    this.drawPlayerSlingshot(game.p2, w, h, fruits, timestamp);
 
     // 5. 飛行的水果彈丸
     this.drawProjectiles(game.projectiles);
@@ -99,19 +129,35 @@ export class DualRenderer {
   drawBackground(w, h) {
     const ctx = this.ctx;
     const bg = this.assets['background'];
-    if (bg && bg.complete && bg.naturalWidth > 0) {
-      ctx.drawImage(bg, 0, 0, w, h);
-    } else {
-      const grad = ctx.createLinearGradient(0, 0, 0, h);
-      grad.addColorStop(0, '#0f2b46');
-      grad.addColorStop(1, '#061524');
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, w, h);
+    const frame = this.assets['frame'];
+
+    // 高透明度果園背景，讓底層鏡像 Webcam 雙人畫面清晰透出
+    if (this.bgOpacity > 0) {
+      ctx.save();
+      ctx.globalAlpha = this.bgOpacity;
+      if (bg && bg.complete && bg.naturalWidth > 0) {
+        this.drawCoverImage(ctx, bg, bg.naturalWidth, bg.naturalHeight, w, h);
+      } else {
+        const grad = ctx.createLinearGradient(0, 0, 0, h);
+        grad.addColorStop(0, '#0f2b46');
+        grad.addColorStop(1, '#061524');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, w, h);
+      }
+      ctx.restore();
+
+      // 四周樹冠邊框（中央原本即為透明，僅柔化畫面邊緣果園氛圍）
+      if (frame && frame.complete && frame.naturalWidth > 0) {
+        ctx.save();
+        ctx.globalAlpha = Math.min(0.45, this.bgOpacity * 1.7);
+        this.drawCoverImage(ctx, frame, frame.naturalWidth, frame.naturalHeight, w, h);
+        ctx.restore();
+      }
     }
 
     // 鏡頭中央分界指引 (淡色金屬發光虛線)
     ctx.save();
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)';
     ctx.lineWidth = 2.5;
     ctx.setLineDash([10, 8]);
     ctx.beginPath();
@@ -119,24 +165,30 @@ export class DualRenderer {
     ctx.lineTo(w * 0.5, h);
     ctx.stroke();
 
-    // 底部 P1 / P2 區域標籤 (高對比醒目提示)
+    // 底部 P1 / P2 區域標籤 (高對比深底膠囊，在明亮實況背景上依然清晰可讀)
     ctx.setLineDash([]);
-    ctx.font = 'bold 15px system-ui, sans-serif';
+    ctx.font = 'bold 14.5px system-ui, sans-serif';
     ctx.textAlign = 'center';
 
     // P1 標籤
-    ctx.fillStyle = 'rgba(59, 130, 246, 0.25)';
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.76)';
+    ctx.strokeStyle = 'rgba(96, 165, 250, 0.85)';
+    ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.roundRect(w * 0.26 - 75, h - 34, 150, 26, 13);
+    ctx.roundRect(w * 0.26 - 82, h - 34, 164, 26, 13);
     ctx.fill();
-    ctx.fillStyle = '#93c5fd';
+    ctx.stroke();
+    ctx.fillStyle = '#bfdbfe';
     ctx.fillText('👤 玩家 1 (左側藍隊)', w * 0.26, h - 16);
 
     // P2 標籤
-    ctx.fillStyle = 'rgba(249, 115, 22, 0.25)';
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.76)';
+    ctx.strokeStyle = 'rgba(251, 146, 60, 0.85)';
+    ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.roundRect(w * 0.74 - 75, h - 34, 150, 26, 13);
+    ctx.roundRect(w * 0.74 - 82, h - 34, 164, 26, 13);
     ctx.fill();
+    ctx.stroke();
     ctx.fillStyle = '#fed7aa';
     ctx.fillText('👤 玩家 2 (右側橘隊)', w * 0.74, h - 16);
 
@@ -277,7 +329,7 @@ export class DualRenderer {
     ctx.restore();
   }
 
-  drawPlayerSlingshot(player, timestamp) {
+  drawPlayerSlingshot(player, stageW, stageH, fruits, timestamp) {
     const ctx = this.ctx;
     const isP1 = player.id === 'p1';
     const theme = player.theme;
@@ -289,78 +341,104 @@ export class DualRenderer {
     const pouchImg = this.assets['slingshot-pouch'];
     const handsFistImg = this.assets['hands-fist'];
 
+    const w = stageW || this.stageWidth || 1280;
+    const h = stageH || this.stageHeight || 720;
+
+    // 計算完整不裁切的彈弓木架矩形（保證整支彈弓從叉梢到底部握柄 100% 顯示在畫面內）
+    const fallbackW = Math.min(122, w * 0.115, h * 0.215);
+    const fallbackH = fallbackW * (1290 / 895);
+    const fallbackAnchorX = w * (isP1 ? 0.26 : 0.74);
+    const fallbackTopY = Math.max(120, h - 42 - fallbackH);
+
+    const rect = (player.forkRect && Number.isFinite(player.forkRect.width) && player.forkRect.width > 0)
+      ? player.forkRect
+      : { x: fallbackAnchorX - fallbackW * 0.5, y: fallbackTopY, width: fallbackW, height: fallbackH };
+
+    const forkW = rect.width;
+    const forkH = rect.height;
+    const forkX = rect.x;
+    const forkY = rect.y;
+    const anchorX = forkX + forkW * 0.5;
+    const anchorY = forkY + forkH * 0.44;
+
+    // 左右叉梢皮筋綁點（精準對應手繪彈弓圖片上的兩處麻繩綁帶中心）
+    const tieLeftX = forkX + forkW * 0.125;
+    const tieLeftY = forkY + forkH * 0.110;
+    const tieRightX = forkX + forkW * 0.789;
+    const tieRightY = forkY + forkH * 0.098;
+
+    const pouchX = Number.isFinite(player.pouch?.x) ? player.pouch.x : anchorX;
+    const pouchY = Number.isFinite(player.pouch?.y) ? player.pouch.y : (forkY + forkH * 0.16);
+
+    const nextFruit = fruits.length > 0
+      ? fruits[(player.nextFruitIndex || 0) % fruits.length]
+      : null;
+    const loadedFruitImg = nextFruit ? this.assets[nextFruit.assetKey] : null;
+
     ctx.save();
 
-    // 彈弓木架尺寸 (高對比高品質貼圖)
-    const forkW = Math.min(130, this.stageWidth * 0.13);
-    const forkH = forkW * (1288 / 895);
-    const anchorX = player.anchor.x;
-    const anchorY = player.anchor.y;
+    const drawRubberBandStrand = (fromX, fromY, toX, toY) => {
+      ctx.save();
+      ctx.lineCap = 'round';
+      // 手繪深棕外框
+      ctx.strokeStyle = '#3b2818';
+      ctx.lineWidth = 8.5;
+      ctx.beginPath();
+      ctx.moveTo(fromX, fromY);
+      ctx.lineTo(toX, toY);
+      ctx.stroke();
+      // 天然牛皮筋暖黃內層
+      ctx.strokeStyle = '#d4b46a';
+      ctx.lineWidth = 4.5;
+      ctx.beginPath();
+      ctx.moveTo(fromX, fromY);
+      ctx.lineTo(toX, toY);
+      ctx.stroke();
+      ctx.restore();
+    };
 
-    // 左右叉梢端點
-    const armTopY = anchorY - forkH * 0.36;
-    const prongLX = anchorX - forkW * 0.36;
-    const prongRX = anchorX + forkW * 0.36;
-
-    const pouchX = player.pouch.x;
-    const pouchY = player.pouch.y;
-
-    // 1. 繪製彈弓本體與橡皮筋
-    if (player.state === 'PULLING') {
-      // 拉弓中：繪製真實彈弓木架
+    const drawWoodenFork = () => {
       if (forkImg && forkImg.complete && forkImg.naturalWidth > 0) {
         ctx.save();
-        ctx.shadowColor = isP1 ? 'rgba(59, 130, 246, 0.45)' : 'rgba(249, 115, 22, 0.45)';
+        ctx.shadowColor = isP1 ? 'rgba(59, 130, 246, 0.55)' : 'rgba(249, 115, 22, 0.55)';
         ctx.shadowBlur = 12;
-        ctx.drawImage(forkImg, anchorX - forkW * 0.5, anchorY - forkH * 0.52, forkW, forkH);
+        ctx.drawImage(forkImg, forkX, forkY, forkW, forkH);
         ctx.restore();
       } else {
         ctx.strokeStyle = '#78350f';
         ctx.lineWidth = 10;
         ctx.lineCap = 'round';
         ctx.beginPath();
-        ctx.moveTo(anchorX, anchorY + 40);
+        ctx.moveTo(anchorX, forkY + forkH);
         ctx.lineTo(anchorX, anchorY);
-        ctx.lineTo(prongLX, armTopY);
+        ctx.lineTo(tieLeftX, tieLeftY);
         ctx.moveTo(anchorX, anchorY);
-        ctx.lineTo(prongRX, armTopY);
+        ctx.lineTo(tieRightX, tieRightY);
         ctx.stroke();
       }
+    };
 
-      // 繪製拉伸的橡皮筋 (外層深色 + 內層亮色光澤)
-      ctx.save();
-      ctx.lineCap = 'round';
-      ctx.strokeStyle = theme === 'orange' ? '#c2410c' : '#1d4ed8';
-      ctx.lineWidth = 6;
-      ctx.beginPath();
-      ctx.moveTo(prongLX, armTopY);
-      ctx.lineTo(pouchX, pouchY);
-      ctx.moveTo(prongRX, armTopY);
-      ctx.lineTo(pouchX, pouchY);
-      ctx.stroke();
-
-      ctx.strokeStyle = theme === 'orange' ? '#fb923c' : '#60a5fa';
-      ctx.lineWidth = 2.5;
-      ctx.beginPath();
-      ctx.moveTo(prongLX, armTopY);
-      ctx.lineTo(pouchX, pouchY);
-      ctx.moveTo(prongRX, armTopY);
-      ctx.lineTo(pouchX, pouchY);
-      ctx.stroke();
-      ctx.restore();
+    // 1. 繪製彈弓本體與橡皮筋
+    if (player.state === 'PULLING') {
+      // Z-Order: 後皮筋(左叉) -> 彈弓木架 -> 瞄準線 -> 前皮筋(右叉) -> 水果彈丸 -> 皮兜 -> 雙手握拳
+      drawRubberBandStrand(tieLeftX, tieLeftY, pouchX - 10, pouchY);
+      drawWoodenFork();
 
       // 瞄準虛線與準星
+      const tx = player.target.x;
+      const ty = player.target.y;
+      ctx.save();
       ctx.strokeStyle = lightColor;
-      ctx.lineWidth = 3;
+      ctx.lineWidth = 3.5;
       ctx.setLineDash([8, 6]);
+      ctx.shadowColor = mainColor;
+      ctx.shadowBlur = 8;
       ctx.beginPath();
       ctx.moveTo(pouchX, pouchY);
-      ctx.lineTo(player.target.x, player.target.y);
+      ctx.lineTo(tx, ty);
       ctx.stroke();
       ctx.setLineDash([]);
 
-      const tx = player.target.x;
-      const ty = player.target.y;
       ctx.strokeStyle = mainColor;
       ctx.lineWidth = 3;
       ctx.beginPath();
@@ -368,7 +446,7 @@ export class DualRenderer {
       ctx.moveTo(tx - 28, ty);
       ctx.lineTo(tx + 28, ty);
       ctx.moveTo(tx, ty - 28);
-      ctx.lineTo(tx + 28, ty);
+      ctx.lineTo(tx, ty + 28);
       ctx.stroke();
 
       // 3 秒蓄力進度外圈
@@ -384,86 +462,108 @@ export class DualRenderer {
       ctx.font = 'bold 18px system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.fillStyle = '#ffffff';
-      ctx.shadowColor = 'rgba(0, 0, 0, 0.8)';
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
       ctx.shadowBlur = 6;
-      ctx.fillText(secLeft + 's', tx, ty - 36);
+      ctx.fillText(secLeft + 's', tx, ty - 38);
+      ctx.restore();
+
+      // 前皮筋(右叉)
+      drawRubberBandStrand(tieRightX, tieRightY, pouchX + 10, pouchY);
+
+      // 裝填中的水果彈丸
+      if (loadedFruitImg && loadedFruitImg.complete && loadedFruitImg.naturalWidth > 0) {
+        const fr = 20;
+        ctx.drawImage(loadedFruitImg, pouchX - fr, pouchY - fr - 6, fr * 2, fr * 2);
+      }
 
       // 皮兜 (slingshot-pouch.png)
       if (pouchImg && pouchImg.complete && pouchImg.naturalWidth > 0) {
-        const pW = 46;
+        const pW = Math.max(40, forkW * 0.4);
         const pH = pW * (pouchImg.naturalHeight / pouchImg.naturalWidth);
-        ctx.save();
-        ctx.drawImage(pouchImg, pouchX - pW * 0.5, pouchY - pH * 0.5, pW, pH);
-        ctx.restore();
+        ctx.drawImage(pouchImg, pouchX - pW * 0.5, pouchY - pH * 0.45, pW, pH);
       }
 
       // 手部 (hands-fist.png) 緊握皮兜拉弓
       if (handsFistImg && handsFistImg.complete && handsFistImg.naturalWidth > 0) {
-        const hW = Math.min(130, this.stageWidth * 0.13);
+        const hW = Math.min(124, w * 0.115);
         const hH = hW * (handsFistImg.naturalHeight / handsFistImg.naturalWidth);
         ctx.save();
-        ctx.shadowColor = isP1 ? 'rgba(59, 130, 246, 0.75)' : 'rgba(249, 115, 22, 0.75)';
+        ctx.shadowColor = isP1 ? 'rgba(59, 130, 246, 0.85)' : 'rgba(249, 115, 22, 0.85)';
         ctx.shadowBlur = 14;
-        ctx.drawImage(handsFistImg, pouchX - hW * 0.5, pouchY - hH * 0.5, hW, hH);
+        ctx.drawImage(handsFistImg, pouchX - hW * 0.5, pouchY - hH * 0.35, hW, hH);
         ctx.restore();
       } else {
         drawFist(ctx, pouchX, pouchY, 34, theme);
       }
-    } else {
-      // 靜止 / 準備狀態：繪製整套彈弓 (slingshot-idle.png 或 fork + 自然皮筋)
-      if (idleImg && idleImg.complete && idleImg.naturalWidth > 0) {
-        ctx.save();
-        ctx.shadowColor = isP1 ? 'rgba(59, 130, 246, 0.35)' : 'rgba(249, 115, 22, 0.35)';
-        ctx.shadowBlur = 10;
-        ctx.drawImage(idleImg, anchorX - forkW * 0.5, anchorY - forkH * 0.52, forkW, forkH);
-        ctx.restore();
-      } else if (forkImg && forkImg.complete && forkImg.naturalWidth > 0) {
-        ctx.drawImage(forkImg, anchorX - forkW * 0.5, anchorY - forkH * 0.52, forkW, forkH);
-        ctx.strokeStyle = theme === 'orange' ? '#ea580c' : '#2563eb';
-        ctx.lineWidth = 5;
-        ctx.beginPath();
-        ctx.moveTo(prongLX, armTopY);
-        ctx.quadraticCurveTo(anchorX, armTopY + 25, prongRX, armTopY);
-        ctx.stroke();
-      } else {
-        ctx.strokeStyle = '#78350f';
-        ctx.lineWidth = 9;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(anchorX, anchorY + 40);
-        ctx.lineTo(anchorX, anchorY);
-        ctx.lineTo(prongLX, armTopY);
-        ctx.moveTo(anchorX, anchorY);
-        ctx.lineTo(prongRX, armTopY);
-        ctx.stroke();
+    } else if (player.state === 'READY') {
+      // 準備狀態 (雙手已舉高吸附彈弓)：顯示乾淨木架 + 皮筋收至中央 + 雙手握拳待發
+      const bounce = Math.sin(timestamp * 0.008) * 4;
+      const readyY = pouchY + bounce;
+
+      drawRubberBandStrand(tieLeftX, tieLeftY, pouchX - 10, readyY);
+      drawWoodenFork();
+      drawRubberBandStrand(tieRightX, tieRightY, pouchX + 10, readyY);
+
+      if (loadedFruitImg && loadedFruitImg.complete && loadedFruitImg.naturalWidth > 0) {
+        const fr = 18;
+        ctx.drawImage(loadedFruitImg, pouchX - fr, readyY - fr - 4, fr * 2, fr * 2);
       }
 
-      // 準備狀態 (READY) 或 IDLE 時的手部提示
-      if (player.state === 'READY') {
-        if (handsFistImg && handsFistImg.complete && handsFistImg.naturalWidth > 0) {
-          const hW = Math.min(118, this.stageWidth * 0.12);
-          const hH = hW * (handsFistImg.naturalHeight / handsFistImg.naturalWidth);
-          ctx.save();
-          const bounce = Math.sin(timestamp * 0.008) * 5;
-          ctx.shadowColor = isP1 ? 'rgba(59, 130, 246, 0.85)' : 'rgba(249, 115, 22, 0.85)';
-          ctx.shadowBlur = 16;
-          ctx.drawImage(handsFistImg, pouchX - hW * 0.5, pouchY - hH * 0.5 + bounce, hW, hH);
-          ctx.restore();
-        } else {
-          drawFist(ctx, pouchX, pouchY, 32, theme);
-        }
-      } else {
-        // IDLE 狀態：在彈弓上方顯示浮動手勢引導
+      if (handsFistImg && handsFistImg.complete && handsFistImg.naturalWidth > 0) {
+        const hW = Math.min(114, w * 0.105);
+        const hH = hW * (handsFistImg.naturalHeight / handsFistImg.naturalWidth);
         ctx.save();
-        const floatY = Math.sin(timestamp * 0.005) * 4;
-        ctx.font = 'bold 14px system-ui, sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillStyle = isP1 ? '#93c5fd' : '#fed7aa';
-        ctx.shadowColor = 'rgba(0, 0, 0, 0.8)';
-        ctx.shadowBlur = 4;
-        ctx.fillText('✋ 舉手過肩吸附', anchorX, anchorY - forkH * 0.58 + floatY);
+        ctx.shadowColor = isP1 ? 'rgba(59, 130, 246, 0.9)' : 'rgba(249, 115, 22, 0.9)';
+        ctx.shadowBlur = 16;
+        ctx.drawImage(handsFistImg, pouchX - hW * 0.5, readyY - hH * 0.4, hW, hH);
         ctx.restore();
+      } else {
+        drawFist(ctx, pouchX, readyY, 32, theme);
       }
+
+      // 往下拉提示膠囊
+      ctx.save();
+      ctx.font = 'bold 13.5px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.8)';
+      ctx.strokeStyle = mainColor;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.roundRect(anchorX - 66, forkY - 34, 132, 24, 12);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#fef08a';
+      ctx.fillText('⬇ 往下拉弓蓄力', anchorX, forkY - 17);
+      ctx.restore();
+    } else {
+      // 待機狀態 (IDLE)：完整繪製整支待命彈弓 (slingshot-idle.png)
+      if (idleImg && idleImg.complete && idleImg.naturalWidth > 0) {
+        ctx.save();
+        ctx.shadowColor = isP1 ? 'rgba(59, 130, 246, 0.55)' : 'rgba(249, 115, 22, 0.55)';
+        ctx.shadowBlur = 12;
+        ctx.drawImage(idleImg, forkX, forkY, forkW, forkH);
+        ctx.restore();
+      } else {
+        drawWoodenFork();
+      }
+
+      // 彈弓上方高對比浮動手勢引導膠囊
+      ctx.save();
+      const floatY = Math.sin(timestamp * 0.005) * 3.5;
+      const tipY = forkY - 32 + floatY;
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.76)';
+      ctx.strokeStyle = isP1 ? 'rgba(96, 165, 250, 0.85)' : 'rgba(251, 146, 60, 0.85)';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.roundRect(anchorX - 68, tipY, 136, 24, 12);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.font = 'bold 13.5px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = lightColor;
+      ctx.fillText('✋ 舉手過肩吸附', anchorX, tipY + 17);
+      ctx.restore();
     }
 
     ctx.restore();

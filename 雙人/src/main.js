@@ -30,6 +30,7 @@ app.innerHTML = `
         <canvas id="overlay"></canvas>
 
         <div class="overlay-controls">
+          <button class="glass-btn" id="bgOpacityToggle" type="button" title="切換果園背景透明度">🌄 背景透明: 78%</button>
           <button class="glass-btn" id="fullscreenToggle" type="button" aria-label="切換滿版" title="按 Esc 可退出滿版">⛶ 滿版</button>
         </div>
 
@@ -97,6 +98,7 @@ const emptyStartBtn = document.querySelector('#emptyStartBtn');
 const stopButton = document.querySelector('#stopButton');
 const restartButton = document.querySelector('#restartButton');
 const soundToggle = document.querySelector('#soundToggle');
+const bgOpacityToggle = document.querySelector('#bgOpacityToggle');
 const fullscreenToggle = document.querySelector('#fullscreenToggle');
 const statusEl = document.querySelector('#status');
 const statusDot = document.querySelector('#statusDot');
@@ -232,6 +234,23 @@ soundToggle.addEventListener('click', () => {
   dualSound.playClick();
 });
 
+// 背景透明度切換（預設 78% 高透明度，清楚看見雙人實況）
+const bgOpacityPresets = [
+  { opacity: 0.22, label: '🌄 背景透明: 78%' },
+  { opacity: 0.10, label: '🌄 背景透明: 90%' },
+  { opacity: 0.0, label: '🌄 背景透明: 100%' },
+  { opacity: 0.45, label: '🌄 背景透明: 55%' },
+];
+let bgPresetIndex = 0;
+
+bgOpacityToggle.addEventListener('click', () => {
+  bgPresetIndex = (bgPresetIndex + 1) % bgOpacityPresets.length;
+  const preset = bgOpacityPresets[bgPresetIndex];
+  renderer.setBackgroundOpacity(preset.opacity);
+  bgOpacityToggle.textContent = preset.label;
+  dualSound.playClick();
+});
+
 // 滿版切換
 async function toggleFullscreen() {
   try {
@@ -246,5 +265,7 @@ async function toggleFullscreen() {
   }
 }
 fullscreenToggle.addEventListener('click', toggleFullscreen);
+document.addEventListener('fullscreenchange', () => requestAnimationFrame(resizeGameStage));
+document.addEventListener('webkitfullscreenchange', () => requestAnimationFrame(resizeGameStage));
 
 window.addEventListener('resize', resizeGameStage);

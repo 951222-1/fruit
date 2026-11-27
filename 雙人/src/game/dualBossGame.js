@@ -5,11 +5,11 @@ const HAND_LOSS_GRACE_MS = 2000;
 const COMBO_WINDOW_MS = 1600; // 1.6 秒內相繼命中觸發合體大爆擊
 
 const FRUIT_PELLETS = [
-  { id: 'red-apple', name: '紅蘋果', assetKey: 'fruit-red-apple.png', color: '#ef4444' },
-  { id: 'orange', name: '甜橙', assetKey: 'fruit-orange.png', color: '#f97316' },
-  { id: 'peach', name: '水蜜桃', assetKey: 'fruit-peach.png', color: '#f472b6' },
-  { id: 'lemon', name: '黃檸檬', assetKey: 'fruit-lemon.png', color: '#eab308' },
-  { id: 'green-apple', name: '青蘋果', assetKey: 'fruit-green-apple.png', color: '#84cc16' },
+  { id: 'red-apple', name: '紅蘋果', assetKey: 'fruit-red-apple', color: '#ef4444' },
+  { id: 'orange', name: '甜橙', assetKey: 'fruit-orange', color: '#f97316' },
+  { id: 'peach', name: '水蜜桃', assetKey: 'fruit-peach', color: '#f472b6' },
+  { id: 'lemon', name: '黃檸檬', assetKey: 'fruit-lemon', color: '#eab308' },
+  { id: 'green-apple', name: '青蘋果', assetKey: 'fruit-green-apple', color: '#84cc16' },
 ];
 
 export class DualBossGame {
@@ -85,7 +85,38 @@ export class DualBossGame {
       hits: 0,
       totalDamage: 0,
       nextFruitIndex: Math.floor(Math.random() * FRUIT_PELLETS.length),
+      forkRect: { x: 0, y: 0, width: 110, height: 158 },
+      restingPouch: { x: 0, y: 0 },
     };
+  }
+
+  get currentFruitList() {
+    return FRUIT_PELLETS;
+  }
+
+  computeSlingshotLayout(isP1) {
+    const forkW = Math.min(122, this.stageWidth * 0.115, this.stageHeight * 0.215);
+    const forkH = forkW * (1290 / 895);
+    const forkBottomY = this.stageHeight - 42;
+    const forkTopY = Math.max(120, forkBottomY - forkH);
+    const anchorX = this.stageWidth * (isP1 ? 0.26 : 0.74);
+    const anchorY = forkTopY + forkH * 0.44;
+    const restingY = forkTopY + forkH * 0.16;
+    return {
+      forkRect: { x: anchorX - forkW * 0.5, y: forkTopY, width: forkW, height: forkH },
+      anchor: { x: anchorX, y: anchorY },
+      restingPouch: { x: anchorX, y: restingY },
+    };
+  }
+
+  applyPlayerLayout(player, isP1) {
+    const layout = this.computeSlingshotLayout(isP1);
+    player.forkRect = layout.forkRect;
+    player.anchor = layout.anchor;
+    player.restingPouch = layout.restingPouch;
+    if (player.state !== 'PULLING') {
+      player.pouch = { ...layout.restingPouch };
+    }
   }
 
   init(width, height) {
@@ -98,16 +129,14 @@ export class DualBossGame {
     this.stageHeight = Math.max(240, height);
 
     this.boss.x = this.stageWidth * 0.5;
-    this.boss.y = this.stageHeight * 0.28;
+    this.boss.y = this.stageHeight * 0.27;
     this.boss.hitRadius = Math.min(140, this.stageWidth * 0.16);
 
-    // 彈弓基準點：P1 左側 26%，P2 右側 74%
-    this.p1.anchor = { x: this.stageWidth * 0.26, y: this.stageHeight * 0.78 };
-    this.p1.pouch = { ...this.p1.anchor };
+    // 彈弓基準點：確保整支彈弓完整顯示於底部隊伍標籤上方、絕不裁切
+    this.applyPlayerLayout(this.p1, true);
     this.p1.target = { x: this.boss.x - 40, y: this.boss.y };
 
-    this.p2.anchor = { x: this.stageWidth * 0.74, y: this.stageHeight * 0.78 };
-    this.p2.pouch = { ...this.p2.anchor };
+    this.applyPlayerLayout(this.p2, false);
     this.p2.target = { x: this.boss.x + 40, y: this.boss.y };
   }
 
@@ -151,7 +180,7 @@ export class DualBossGame {
     player.lastHandsData = null;
     player.togetherStreak = 0;
     player.pullStreak = 0;
-    player.pouch = { ...player.anchor };
+    player.pouch = { ...(player.restingPouch || player.anchor) };
   }
 
   update(detectionData) {
@@ -193,6 +222,7 @@ export class DualBossGame {
 
   /**
    * 智慧分配偵測點至 P1 (左) 與 P2 (右)
+   * 鏡頭以 CSS scaleX(-1) 鏡像顯示，故螢幕 X 座標為 (1 - x) * stageWidth
    */
   assignDetections(detectionData) {
     const halfWidth = this.stageWidth * 0.5;
@@ -202,10 +232,10 @@ export class DualBossGame {
     let p1Pose = null;
     let p2Pose = null;
 
-    // 分配 Pose (根據鼻子或肩膀 X 座標)
+    // 分配 Pose (根據鼻子 X 座標，轉換為鏡像後畫面座標)
     for (const pose of poses) {
       if (!pose || !pose[0]) continue;
-      const refX = pose[0].x * this.stageWidth; // 鏡頭已鏡像反轉，因此以實際 stage 像素計算
+      const refX = (1 - pose[0].x) * this.stageWidth;
       if (refX < halfWidth) {
         if (!p1Pose || (pose[0].visibility || 0) > (p1Pose[0].visibility || 0)) p1Pose = pose;
       } else {
@@ -216,11 +246,12 @@ export class DualBossGame {
     const p1Hands = [];
     const p2Hands = [];
 
-    // 分配 Hands (根據掌心/腕部 X 座標)
+    // 分配 Hands (根據掌心/腕部鏡像後 X 座標)
     for (const hand of hands) {
       if (!hand || !hand[0]) continue;
-      const wristX = hand[0].x * this.stageWidth;
-      if (wristX < halfWidth) {
+      const palm = hand[9] || hand[0];
+      const handX = (1 - palm.x) * this.stageWidth;
+      if (handX < halfWidth) {
         p1Hands.push(hand);
       } else {
         p2Hands.push(hand);
@@ -232,7 +263,8 @@ export class DualBossGame {
 
   updatePlayerGesture(player, poseLandmarks, handLandmarks, now, dt) {
     const isP1 = player.id === 'p1';
-    const fallbackX = isP1 ? this.stageWidth * 0.26 : this.stageWidth * 0.74;
+    this.applyPlayerLayout(player, isP1);
+    const restingPouch = player.restingPouch || player.anchor;
 
     // 1. 取得肩膀高度基準
     let shoulderY = null;
@@ -257,7 +289,7 @@ export class DualBossGame {
     const baseShoulderY = player.shoulderYSmooth || (this.stageHeight * 0.36);
 
     // 2. 取得雙手位置
-    let handsData = this.resolveHands(handLandmarks, poseLandmarks, isP1);
+    let handsData = this.resolveHands(handLandmarks, poseLandmarks);
 
     if (handsData) {
       player.lastHandsData = handsData;
@@ -271,7 +303,7 @@ export class DualBossGame {
       player.pullStreak = 0;
       player.state = 'IDLE';
       player.chargeMs = 0;
-      player.pouch = { ...player.anchor };
+      player.pouch = { ...restingPouch };
       return;
     }
 
@@ -327,20 +359,23 @@ export class DualBossGame {
       if (isCancelled || (player.togetherStreak === 0 && handLost)) {
         player.state = 'IDLE';
         player.chargeMs = 0;
-        player.pouch = { ...player.anchor };
+        player.pouch = { ...restingPouch };
       } else {
-        // 更新皮兜與拉弓距離
-        player.pouch.x = midX;
-        player.pouch.y = midY;
-
-        const maxPull = Math.max(120, this.stageHeight * 0.45);
+        // 更新皮兜與拉弓距離（限制在畫面安全範圍內，確保皮兜與拳頭完整顯示不超出邊界）
         const pullDistance = Math.max(0, midY - baseShoulderY);
+        const maxPullVisual = Math.max(70, Math.min(this.stageHeight * 0.22, this.stageHeight - 44 - restingPouch.y));
+        const clampedPullY = Math.min(maxPullVisual, (pullDistance / (this.stageHeight * 0.38)) * maxPullVisual);
+        const deltaX = midX - player.anchor.x;
+
+        player.pouch.x = Math.max(64, Math.min(this.stageWidth - 64, player.anchor.x + deltaX * 0.72));
+        player.pouch.y = Math.min(this.stageHeight - 40, restingPouch.y + Math.max(24, clampedPullY));
+
+        const maxPull = Math.max(120, this.stageHeight * 0.42);
         player.pullProgress = Math.min(1, Math.max(0.15, pullDistance / maxPull));
 
-        // 瞄準點朝向 Boss
-        const deltaX = (midX - player.anchor.x) * 1.6;
-        player.target.x = this.boss.x + deltaX;
-        player.target.y = this.boss.y - (player.pullProgress * 50);
+        // 瞄準點朝向 Boss（往左拉射往右、往右拉射往左，與單人版手感一致）
+        player.target.x = Math.max(80, Math.min(this.stageWidth - 80, this.boss.x - deltaX * 1.35));
+        player.target.y = Math.max(60, this.boss.y + 30 - (player.pullProgress * 65));
 
         // 累計蓄力 3 秒
         if (now - player.handsSeenAt < 400) {
@@ -358,23 +393,23 @@ export class DualBossGame {
           this.fireProjectile(player);
           player.state = 'IDLE';
           player.chargeMs = 0;
-          player.pouch = { ...player.anchor };
+          player.pouch = { ...restingPouch };
         }
       }
     }
 
     if (player.state === 'IDLE' || player.state === 'READY') {
-      player.pouch = { ...player.anchor };
+      player.pouch = { ...restingPouch };
     }
   }
 
-  resolveHands(hands, pose, isP1) {
+  resolveHands(hands, pose) {
     if (hands && hands.length >= 2) {
-      const h1 = hands[0][0];
-      const h2 = hands[1][0];
-      const x1 = h1.x * this.stageWidth;
+      const h1 = hands[0][9] || hands[0][0];
+      const h2 = hands[1][9] || hands[1][0];
+      const x1 = (1 - h1.x) * this.stageWidth;
       const y1 = h1.y * this.stageHeight;
-      const x2 = h2.x * this.stageWidth;
+      const x2 = (1 - h2.x) * this.stageWidth;
       const y2 = h2.y * this.stageHeight;
       return {
         midX: (x1 + x2) * 0.5,
@@ -382,9 +417,9 @@ export class DualBossGame {
         distance: Math.hypot(x2 - x1, y2 - y1),
       };
     } else if (hands && hands.length === 1) {
-      const h = hands[0][0];
+      const h = hands[0][9] || hands[0][0];
       return {
-        midX: h.x * this.stageWidth,
+        midX: (1 - h.x) * this.stageWidth,
         midY: h.y * this.stageHeight,
         distance: 40, // 單手預設貼合
       };
@@ -393,9 +428,9 @@ export class DualBossGame {
       const w1 = pose[15];
       const w2 = pose[16];
       if ((w1.visibility || 0) > 0.25 || (w2.visibility || 0) > 0.25) {
-        const x1 = w1.x * this.stageWidth;
+        const x1 = (1 - w1.x) * this.stageWidth;
         const y1 = w1.y * this.stageHeight;
-        const x2 = w2.x * this.stageWidth;
+        const x2 = (1 - w2.x) * this.stageWidth;
         const y2 = w2.y * this.stageHeight;
         return {
           midX: (x1 + x2) * 0.5,
